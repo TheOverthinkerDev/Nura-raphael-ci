@@ -306,7 +306,7 @@ jobs:
             echo "$(basename "$f")"
             echo "  size:   $(sudo stat -c %s "$f")"
             echo "  sha512: $(sudo sha512sum "$f" | cut -d' ' -f1)"
-            echo "  commit: $(sudo gzip -dc "$f" | git get-tar-commit-id 2>/dev/null || echo 'not a git archive')"
+            echo "  commit: $(sudo gzip -dc "$f" 2>/dev/null | git get-tar-commit-id 2>/dev/null || echo 'not a git archive')"
           done
 
       - name: Show log on failure
