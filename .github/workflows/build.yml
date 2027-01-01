@@ -75,6 +75,11 @@ on:
         required: false
         default: false
         type: boolean
+      screen_mirror:
+        description: "Mirror the screen to a computer: adds wayvnc and noVNC, loopback only, reached through an SSH tunnel over USB (see README)"
+        required: false
+        default: false
+        type: boolean
       packages_release:
         description: "Take the apks from this release (made by the package workflow) instead of packages/<version>; empty = packages/<version>"
         required: false
@@ -152,6 +157,7 @@ jobs:
           IN_PKG_RELEASE: ${{ inputs.packages_release }}
           IN_SSH_KEY: ${{ inputs.ssh_public_key }}
           IN_SUDO_NOPASSWD: ${{ inputs.sudo_nopasswd }}
+          IN_SCREEN_MIRROR: ${{ inputs.screen_mirror }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -174,6 +180,15 @@ jobs:
           tz="${IN_TZ:-Asia/Shanghai}"
           tuna="${IN_TUNA:-true}"
           extra="${IN_EXTRA:-none}"
+          if [ "$IN_SCREEN_MIRROR" = true ]; then
+            # What scripts/fix-image.sh needs in the rootfs for SCREEN_MIRROR=on.
+            mirror_pkgs="wayvnc,novnc,busybox-extras"
+            if [ "$extra" = none ] || [ -z "$extra" ]; then
+              extra="$mirror_pkgs"
+            else
+              extra="$extra,$mirror_pkgs"
+            fi
+          fi
           username="${IN_USERNAME:-user}"
           password="${IN_PASSWORD:-1234}"
           publish="${IN_PUBLISH:-true}"
@@ -393,13 +408,14 @@ jobs:
           SSH_PASSWORD_LOGIN: ${{ inputs.ssh_password_login || 'usb' }}
           SSH_PUBLIC_KEY: ${{ inputs.ssh_public_key }}
           SUDO_NOPASSWD: ${{ inputs.sudo_nopasswd && 'on' || 'off' }}
+          SCREEN_MIRROR: ${{ inputs.screen_mirror && 'on' || 'off' }}
           LOGIN_USER: ${{ steps.cfg.outputs.username }}
         run: |
           set -euo pipefail
           # The image is built from prebuilt apks, so what those packages get
           # wrong is corrected in the finished rootfs; scripts/fix-image.sh
           # explains each step.  boot.img is not touched.
-          sudo --preserve-env=TOUCH_FIRMWARE,WIFI_REGDOM,SSH_PASSWORD_LOGIN,SSH_PUBLIC_KEY,SUDO_NOPASSWD,LOGIN_USER \
+          sudo --preserve-env=TOUCH_FIRMWARE,WIFI_REGDOM,SSH_PASSWORD_LOGIN,SSH_PUBLIC_KEY,SUDO_NOPASSWD,SCREEN_MIRROR,LOGIN_USER \
             sh scripts/fix-image.sh "$WORK/chroot_native/home/pmos/rootfs/$DEVICE.img"
 
       - name: Collect artifacts
