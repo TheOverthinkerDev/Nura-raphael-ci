@@ -1,0 +1,303 @@
+name: Build device packages for xiaomi-raphael
+
+# Builds linux-, device- and firmware-xiaomi-raphael from the package
+# definitions repository instead of taking the apks committed under packages/.
+# The result is a complete set (apks, APKINDEX, signing public keys) with the
+# same layout as a packages/<version>/ directory, published as a release that
+# the image workflow can consume through its packages_release input.
+
+on:
+  # TEMPORARY: lets the workflow run from this branch before it exists on master.
+  push:
+    branches: [self-build]
+    paths: ['.github/workflows/build-packages.yml']
+  workflow_dispatch:
+    inputs:
+      packages:
+        description: "all = kernel too (about an hour); userland = device and firmware only, kernel apk taken from packages/<base_version>"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - userland
+      base_version:
+        description: "packages/ directory that supplies the kernel apk when packages=userland"
+        required: false
+        default: "7.4"
+        type: string
+      defs_ref:
+        description: "Branch or tag of the package definitions repository; empty = default branch"
+        required: false
+        default: ""
+        type: string
+      release_tag:
+        description: "Publish the set as a release with this tag; empty = artifact only"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-packages-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DEVICE: xiaomi-raphael
+  WORK: /home/runner/.local/var/pmbootstrap
+  # The definitions live next to this repository, under the same owner, so a
+  # fork builds its own.
+  DEFS_REPO: https://github.com/${{ github.repository_owner }}/Nura-xiaomi-raphael.git
+  PMAPORTS_REPO: https://gitlab.nura.eco/nura/pmaports.git
+  PACKAGES: ${{ inputs.packages || (github.event_name == 'push' && 'userland') || 'all' }}
+  BASE_VERSION: ${{ inputs.base_version || '7.4' }}
+  DEFS_REF: ${{ inputs.defs_ref || (github.event_name == 'push' && 'touch-fw-subpackage') || '' }}
+  RELEASE_TAG: ${{ inputs.release_tag }}
+
+jobs:
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check inputs
+        run: |
+          set -euo pipefail
+          case "$PACKAGES" in all|userland) ;; *) echo "::error::bad packages value"; exit 1 ;; esac
+          case "$RELEASE_TAG" in
+            "") ;;
+            *[!A-Za-z0-9._-]*) echo "::error::release_tag may only contain letters, digits, . _ -"; exit 1 ;;
+          esac
+          case "$DEFS_REF" in
+            "") ;;
+            *[!A-Za-z0-9._/-]*) echo "::error::defs_ref may only contain letters, digits, . _ / -"; exit 1 ;;
+          esac
+          if [ "$PACKAGES" = userland ]; then
+            ls "packages/$BASE_VERSION/linux-$DEVICE"-*.apk >/dev/null 2>&1 || {
+              echo "::error::packages/$BASE_VERSION has no linux-$DEVICE apk"
+              exit 1
+            }
+          fi
+
+      - name: Free disk space
+        if: env.PACKAGES == 'all'
+        run: |
+          # A kernel tree with modules needs more than the runner has left.
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git openssl python3 python3-pip \
+            kpartx multipath-tools util-linux e2fsprogs \
+            qemu-user-static binfmt-support \
+            xz-utils tar
+
+      - name: Enable binfmt_misc
+        run: |
+          # The device and firmware packages are built in an aarch64 chroot.
+          if [ ! -e /proc/sys/fs/binfmt_misc/status ]; then
+            sudo modprobe binfmt_misc || true
+            sudo mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc || true
+          fi
+          ls /proc/sys/fs/binfmt_misc/ | grep -qi aarch64 || {
+            echo "::error::no aarch64 handler registered in binfmt_misc"
+            exit 1
+          }
+
+      - name: Install pmbootstrap
+        run: |
+          pip3 install --user \
+            "git+https://gitlab.postmarketos.org/postMarketOS/pmbootstrap.git@main"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Write pmbootstrap config
+        run: |
+          mkdir -p "$WORK/cache_git" "$HOME/.config"
+          echo 8 > "$WORK/version"
+          {
+            echo "[pmbootstrap]"
+            echo "device = $DEVICE"
+            echo "kernel = mainline"
+            echo "ui = console"
+            echo "user = user"
+            echo "hostname = $DEVICE"
+            echo "is_default_channel = False"
+            echo "service_manager = systemd"
+          } > "$HOME/.config/pmbootstrap_v3.cfg"
+
+      - name: Fetch pmaports and apply device overlay
+        run: |
+          set -euo pipefail
+          git clone --depth 1 "$PMAPORTS_REPO" "$WORK/cache_git/pmaports"
+          ap="$WORK/cache_git/pmaports"
+
+          if [ -n "$DEFS_REF" ]; then
+            git clone --depth 1 --branch "$DEFS_REF" "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          else
+            git clone --depth 1 "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          fi
+          git -C "$RUNNER_TEMP/device-repo" log -1 --format='definitions: %H %s'
+
+          rm -rf "$ap"/device/archived/device-$DEVICE \
+                 "$ap"/device/archived/firmware-$DEVICE \
+                 "$ap"/device/archived/linux-$DEVICE \
+                 "$ap"/device/testing/device-$DEVICE \
+                 "$ap"/device/testing/firmware-$DEVICE \
+                 "$ap"/device/testing/linux-$DEVICE
+
+          for p in device-$DEVICE firmware-$DEVICE linux-$DEVICE; do
+            test -d "$RUNNER_TEMP/device-repo/$p" || {
+              echo "::error::$DEFS_REPO has no $p"
+              exit 1
+            }
+            cp -r "$RUNNER_TEMP/device-repo/$p" "$ap/device/testing/"
+          done
+
+      - name: Seed the kernel apk
+        if: env.PACKAGES == 'userland'
+        run: |
+          set -euo pipefail
+          # The kernel is not rebuilt, so the set is completed with the apk
+          # already in this repository.  It keeps its original signature; its
+          # public key travels with the set.
+          pkgdir="$WORK/packages/edge/aarch64"
+          mkdir -p "$pkgdir" "$WORK/config_apk_keys"
+          cp "packages/$BASE_VERSION/linux-$DEVICE"-*.apk "$pkgdir"/
+          cp "packages/$BASE_VERSION"/*.rsa.pub "$WORK/config_apk_keys/"
+
+      - name: Update package indexes
+        run: |
+          for arch in x86_64 aarch64; do
+            pmbootstrap -q -y update --arch "$arch" --non-existing
+          done
+
+      - name: Build packages
+        run: |
+          set -euo pipefail
+          pkgs="firmware-$DEVICE device-$DEVICE"
+          [ "$PACKAGES" = all ] && pkgs="linux-$DEVICE $pkgs"
+          # --ignore-depends: device-xiaomi-raphael depends on the kernel and
+          # the firmware at run time only; none of the three needs another to
+          # build.
+          for p in $pkgs; do
+            echo "::group::$p"
+            pmbootstrap -y build --arch aarch64 --force --ignore-depends "$p"
+            echo "::endgroup::"
+          done
+
+      - name: Collect the set
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/artifacts"
+          pkgdir="$WORK/packages/edge/aarch64"
+          mkdir -p "$out"
+
+          cp "$pkgdir"/*.apk "$pkgdir"/APKINDEX.tar.gz "$out"/
+
+          # Every public key a signature in the set refers to.
+          for apk in "$out"/*.apk "$out"/APKINDEX.tar.gz; do
+            signame="$(tar tzf "$apk" 2>/dev/null | grep -m1 '^\.SIGN\.RSA\.' || true)"
+            key="${signame#.SIGN.RSA.}"
+            [ -n "$key" ] || { echo "::error::$(basename "$apk") is not signed"; exit 1; }
+            found=""
+            for d in "$WORK/config_apk_keys" "$WORK/config_abuild" "packages/$BASE_VERSION"; do
+              [ -f "$d/$key" ] && { cp "$d/$key" "$out"/; found=1; break; }
+            done
+            [ -n "$found" ] || { echo "::error::no public key $key for $(basename "$apk")"; exit 1; }
+          done
+
+          for p in device-$DEVICE firmware-$DEVICE linux-$DEVICE; do
+            ls "$out/$p"-[0-9]*.apk >/dev/null 2>&1 || {
+              echo "::error::the set has no $p apk"
+              exit 1
+            }
+          done
+
+          ( cd "$out" && sha256sum ./* > SHA256SUMS )
+          ls -lh "$out"
+
+      - name: Check the firmware split
+        run: |
+          set -euo pipefail
+          # The touch firmware must never end up in the main firmware package
+          # again without somebody deciding that it should.
+          fw="usr/lib/firmware/goodix_gt9886_fw_f11.bin"
+          main="$(ls artifacts/firmware-$DEVICE-[0-9]*.apk)"
+          if tar tzf "$main" 2>/dev/null | grep -qx "$fw"; then
+            echo "::warning::$(basename "$main") ships $fw (definitions without the -touch split?)"
+          else
+            echo "$(basename "$main"): no touch firmware"
+          fi
+          for sub in artifacts/firmware-$DEVICE-touch-*.apk; do
+            [ -f "$sub" ] || continue
+            tar tzf "$sub" 2>/dev/null | grep -qx "$fw" \
+              && echo "$(basename "$sub"): carries the touch firmware"
+          done
+
+      - name: Summary
+        if: success()
+        run: |
+          {
+            echo "### Package set"
+            echo
+            echo '```'
+            ( cd artifacts && for f in *.apk; do
+                printf '%-52s %s\n' "$f" "$(tar xzOf "$f" .PKGINFO 2>/dev/null | sed -n 's/^size = //p') bytes installed"
+              done )
+            echo '```'
+            if [ -n "$RELEASE_TAG" ]; then
+              echo
+              echo "Build an image from it with \`packages_release=$RELEASE_TAG\`."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nura-${{ env.DEVICE }}-packages
+          path: artifacts/
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Publish release
+        if: success() && env.RELEASE_TAG != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          defs="$(git -C "$RUNNER_TEMP/device-repo" rev-parse HEAD)"
+          notes="Package set for Xiaomi Redmi K20 Pro / Mi 9T Pro, built by this repository's CI.
+
+          - packages built: \`$PACKAGES\`
+          - definitions: $DEFS_REPO at \`$defs\`
+
+          Use it in the image workflow with \`packages_release=$RELEASE_TAG\`."
+
+          files=()
+          while IFS= read -r f; do files+=("$f"); done \
+            < <(find artifacts -maxdepth 1 -type f | sort)
+
+          gh release create "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Packages $RELEASE_TAG" \
+            --notes "$notes" \
+            "${files[@]}"
+
+      - name: Show log on failure
+        if: failure()
+        run: |
+          tail -n 300 "$WORK/log.txt" || true
+
+      - name: Cleanup
+        if: always()
+        run: |
+          pmbootstrap -q shutdown || true
+          sudo umount -R "$WORK" 2>/dev/null || true
