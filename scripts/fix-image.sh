@@ -32,7 +32,14 @@
 #   SSH_PUBLIC_KEY      one public key line, empty (default) = none
 #       Installed as ~/.ssh/authorized_keys of LOGIN_USER.
 #
-#   LOGIN_USER          account that receives SSH_PUBLIC_KEY (default: user)
+#   SUDO_NOPASSWD       off (default) | on
+#       "on" lets LOGIN_USER run anything as root without being asked for a
+#       password, through /etc/sudoers.d/90-nura-nopasswd.  That is a
+#       development convenience: every process of that user, and everybody who
+#       can log in as that user, is then root.  "off" removes the file again.
+#
+#   LOGIN_USER          account that receives SSH_PUBLIC_KEY and SUDO_NOPASSWD
+#                       (default: user)
 #   SECTOR_SIZE         logical sector size of the image (default: 4096)
 #
 # Two fixes are unconditional:
@@ -53,6 +60,7 @@ img="${1:?usage: fix-image.sh <image>}"
 : "${WIFI_REGDOM:=}"
 : "${SSH_PASSWORD_LOGIN:=usb}"
 : "${SSH_PUBLIC_KEY:=}"
+: "${SUDO_NOPASSWD:=off}"
 : "${LOGIN_USER:=user}"
 : "${SECTOR_SIZE:=4096}"
 
@@ -75,6 +83,7 @@ if [ -n "$SSH_PUBLIC_KEY" ]; then
 	esac
 fi
 case "$LOGIN_USER" in *[!a-z0-9_-]*|"") die "bad LOGIN_USER" ;; esac
+case "$SUDO_NOPASSWD" in off|on) ;; *) die "SUDO_NOPASSWD must be off or on" ;; esac
 
 # pmbootstrap detaches its loop device when the install finishes; editing the
 # image underneath a live one would corrupt it.
@@ -222,6 +231,25 @@ if [ -n "$SSH_PUBLIC_KEY" ]; then
 	echo "installed for $LOGIN_USER ($(printf '%s' "$SSH_PUBLIC_KEY" | cut -d' ' -f1))"
 else
 	echo "none given"
+fi
+
+echo "== sudo without a password ($SUDO_NOPASSWD)"
+dropin="$mnt/etc/sudoers.d/90-nura-nopasswd"
+if [ "$SUDO_NOPASSWD" = on ]; then
+	grep -q "^$LOGIN_USER:" "$mnt/etc/passwd" || die "no user '$LOGIN_USER' in the image"
+	# The drop-in only counts if the main file reads the directory, and it
+	# has to come after the %wheel rule there: the last match wins.
+	grep -qE '^[#@]includedir[[:space:]]+/etc/sudoers\.d[[:space:]]*$' "$mnt/etc/sudoers" 2>/dev/null \
+		|| die "/etc/sudoers does not include /etc/sudoers.d"
+	printf '%s ALL=(ALL:ALL) NOPASSWD: ALL\n' "$LOGIN_USER" > "$dropin"
+	chown 0:0 "$dropin"
+	chmod 440 "$dropin"
+	echo "$LOGIN_USER may run anything as root without a password"
+elif [ -e "$dropin" ]; then
+	rm -f "$dropin"
+	echo "removed /etc/sudoers.d/90-nura-nopasswd"
+else
+	echo "not set"
 fi
 
 sync

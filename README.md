@@ -24,6 +24,7 @@ Actions 里手动跑 `Build Nura image for xiaomi-raphael`。
 | `wifi_regdom` | empty | two capital letters, e.g. `VN`; empty keeps the packaged `CN` |
 | `ssh_password_login` | `usb` | `all` accepts passwords on every interface |
 | `ssh_public_key` | empty | one public key line for the login user. An image with a key in it is never published as a release, only kept as a workflow artifact |
+| `sudo_nopasswd` | `false` | development images only: the login user gets root through `sudo` without a password. Never published as a release |
 
 ### UI 选项
 
