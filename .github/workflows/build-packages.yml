@@ -173,6 +173,9 @@ jobs:
           mkdir -p "$pkgdir" "$WORK/config_apk_keys"
           cp "packages/$BASE_VERSION/linux-$DEVICE"-*.apk "$pkgdir"/
           cp "packages/$BASE_VERSION"/*.rsa.pub "$WORK/config_apk_keys/"
+          # abuild runs as pmbootstrap's build user (uid 12345) and writes its
+          # apks into this directory.
+          sudo chown -R 12345:12345 "$WORK/packages"
 
       - name: Update package indexes
         run: |
