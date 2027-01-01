@@ -294,6 +294,21 @@ jobs:
             --notes "$notes" \
             "${files[@]}"
 
+      - name: Identify sources that failed their checksum
+        if: failure()
+        run: |
+          # abuild renames a download that does not match sha512sums to
+          # <name>.<first 8 digits of the expected sum>.  Print what was
+          # actually received and, for a git archive, the commit it was made
+          # from, so the checksum can be corrected knowingly.
+          shopt -s nullglob
+          for f in "$WORK"/cache_distfiles/*.tar.gz.????????; do
+            echo "$(basename "$f")"
+            echo "  size:   $(sudo stat -c %s "$f")"
+            echo "  sha512: $(sudo sha512sum "$f" | cut -d' ' -f1)"
+            echo "  commit: $(sudo gzip -dc "$f" | git get-tar-commit-id 2>/dev/null || echo 'not a git archive')"
+          done
+
       - name: Show log on failure
         if: failure()
         run: |
