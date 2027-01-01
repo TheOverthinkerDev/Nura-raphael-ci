@@ -18,6 +18,8 @@ Actions 里手动跑 `Build Nura image for xiaomi-raphael`。
 | `user_name` | `user` | |
 | `user_password` | `1234` | |
 | `publish_release` | 开 | |
+| `packages_release` | empty | tag of a package set built by the package workflow; empty uses `packages/<version>` |
+| `defs_ref` | empty | branch or tag of the definitions repository; empty is its default branch |
 | `touch_firmware` | `disable` | `keep` leaves the touch firmware file in the image |
 | `wifi_regdom` | empty | two capital letters, e.g. `VN`; empty keeps the packaged `CN` |
 | `ssh_password_login` | `usb` | `all` accepts passwords on every interface |
@@ -46,6 +48,28 @@ Actions 里手动跑 `Build Nura image for xiaomi-raphael`。
 | `console` | 纯控制台 |
 | `buffyboard` / `fbkeyboard` | 带触屏键盘的 framebuffer 控制台 |
 
+## Building the packages
+
+`Build device packages for xiaomi-raphael` builds `linux-`, `device-` and
+`firmware-xiaomi-raphael` from the definitions repository that sits next to
+this one (`<owner>/Nura-xiaomi-raphael`) instead of using the apks committed
+under `packages/`. That is what makes kernel and packaging changes possible.
+
+| Input | Default | |
+|---|---|---|
+| `packages` | `all` | `userland` rebuilds only the device and firmware packages (a few minutes) and completes the set with the kernel apk from `packages/<base_version>` |
+| `base_version` | `7.4` | see above |
+| `defs_ref` | empty | branch or tag of the definitions repository |
+| `release_tag` | empty | publish the set as a release with this tag |
+
+The result has the layout of a `packages/<version>` directory: the apks,
+`APKINDEX.tar.gz` and the public keys the signatures refer to. Each run signs
+with a key generated for that run, so a phone installs these apks with
+`apk add --allow-untrusted`, exactly like the ones in `packages/`.
+
+To build an image from a published set, run the image workflow with
+`packages_release=<tag>`.
+
 ## Image fixes
 
 The image is assembled from the prebuilt apks in `packages/`, so a few things
@@ -58,7 +82,9 @@ those packages get wrong are corrected in the finished rootfs by
   reports a different version, and the old firmware cannot be read back first.
   On a replacement screen that is a one-way change, so by default the file is
   renamed to `.disabled` and the driver skips the update. Reinstalling
-  `firmware-xiaomi-raphael` on the phone puts the file back.
+  `firmware-xiaomi-raphael` 1-r0 on the phone puts the file back; from 1-r1
+  on the file lives in `firmware-xiaomi-raphael-touch`, which is not installed
+  unless it is asked for, and this step has nothing left to do.
 - **`/etc/resolv.conf`.** The build host's file, search domain included, ended
   up in the image. It is now the usual symlink to the systemd-resolved stub.
 - **Wi-Fi regulatory domain.** `wifi_regdom` masks the `CN` that
