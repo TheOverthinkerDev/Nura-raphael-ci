@@ -7,10 +7,6 @@ name: Build device packages for xiaomi-raphael
 # the image workflow can consume through its packages_release input.
 
 on:
-  # TEMPORARY: lets the workflow run from this branch before it exists on master.
-  push:
-    branches: [self-build]
-    paths: ['.github/workflows/build-packages.yml']
   workflow_dispatch:
     inputs:
       packages:
@@ -53,8 +49,8 @@ env:
   PMAPORTS_REPO: https://gitlab.nura.eco/nura/pmaports.git
   PACKAGES: ${{ inputs.packages || 'all' }}
   BASE_VERSION: ${{ inputs.base_version || '7.4' }}
-  DEFS_REF: ${{ inputs.defs_ref || (github.event_name == 'push' && 'touch-fw-subpackage') || '' }}
-  RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && 'pkg-7.4-r1') || '' }}
+  DEFS_REF: ${{ inputs.defs_ref }}
+  RELEASE_TAG: ${{ inputs.release_tag }}
 
 jobs:
   build:
