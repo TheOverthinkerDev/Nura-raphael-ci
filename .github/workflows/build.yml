@@ -70,6 +70,11 @@ on:
         required: false
         default: true
         type: boolean
+      sudo_nopasswd:
+        description: "Development images only: the login user gets root through sudo without a password. Such an image is never published as a release"
+        required: false
+        default: false
+        type: boolean
       packages_release:
         description: "Take the apks from this release (made by the package workflow) instead of packages/<version>; empty = packages/<version>"
         required: false
@@ -146,6 +151,7 @@ jobs:
           IN_PUBLISH: ${{ inputs.publish_release }}
           IN_PKG_RELEASE: ${{ inputs.packages_release }}
           IN_SSH_KEY: ${{ inputs.ssh_public_key }}
+          IN_SUDO_NOPASSWD: ${{ inputs.sudo_nopasswd }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -175,6 +181,10 @@ jobs:
             # Whoever holds that key can log in to every phone flashed with
             # this image, so it stays a workflow artifact.
             echo "::notice::not publishing a release: the image carries a personal SSH key (ssh_public_key)"
+            publish=false
+          fi
+          if [ "$publish" = true ] && [ "$IN_SUDO_NOPASSWD" = true ]; then
+            echo "::notice::not publishing a release: the image gives root without a password (sudo_nopasswd)"
             publish=false
           fi
           stamp="$(date -u +%Y%m%d-%H%M%S)"
@@ -382,13 +392,14 @@ jobs:
           WIFI_REGDOM: ${{ inputs.wifi_regdom }}
           SSH_PASSWORD_LOGIN: ${{ inputs.ssh_password_login || 'usb' }}
           SSH_PUBLIC_KEY: ${{ inputs.ssh_public_key }}
+          SUDO_NOPASSWD: ${{ inputs.sudo_nopasswd && 'on' || 'off' }}
           LOGIN_USER: ${{ steps.cfg.outputs.username }}
         run: |
           set -euo pipefail
           # The image is built from prebuilt apks, so what those packages get
           # wrong is corrected in the finished rootfs; scripts/fix-image.sh
           # explains each step.  boot.img is not touched.
-          sudo --preserve-env=TOUCH_FIRMWARE,WIFI_REGDOM,SSH_PASSWORD_LOGIN,SSH_PUBLIC_KEY,LOGIN_USER \
+          sudo --preserve-env=TOUCH_FIRMWARE,WIFI_REGDOM,SSH_PASSWORD_LOGIN,SSH_PUBLIC_KEY,SUDO_NOPASSWD,LOGIN_USER \
             sh scripts/fix-image.sh "$WORK/chroot_native/home/pmos/rootfs/$DEVICE.img"
 
       - name: Collect artifacts
