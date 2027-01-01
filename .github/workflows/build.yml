@@ -70,6 +70,16 @@ on:
         required: false
         default: true
         type: boolean
+      packages_release:
+        description: "Take the apks from this release (made by the package workflow) instead of packages/<version>; empty = packages/<version>"
+        required: false
+        default: ""
+        type: string
+      defs_ref:
+        description: "Branch or tag of the package definitions repository; empty = default branch"
+        required: false
+        default: ""
+        type: string
       touch_firmware:
         description: "Touch firmware file: disable = never reflash the touch controller (safe for replacement screens)"
         required: false
@@ -108,7 +118,9 @@ env:
   DEVICE: xiaomi-raphael
   WORK: /home/runner/.local/var/pmbootstrap
   # 包定义从这里检出，tag 与 packages/ 下的版本一致
-  DEFS_REPO: https://github.com/GengWei1997/Nura-xiaomi-raphael.git
+  # The definitions live next to this repository, under the same owner, so a
+  # fork uses its own.
+  DEFS_REPO: https://github.com/${{ github.repository_owner }}/Nura-xiaomi-raphael.git
   PMAPORTS_REPO: https://gitlab.nura.eco/nura/pmaports.git
 
 jobs:
@@ -229,6 +241,8 @@ jobs:
           fi
 
       - name: Fetch pmaports and apply device overlay
+        env:
+          DEFS_REF: ${{ inputs.defs_ref }}
         run: |
           set -euo pipefail
           # pull 只更新不克隆，所以手动 clone
@@ -237,7 +251,12 @@ jobs:
 
           # 包定义仓库不开 tag，默认分支就是最新的设备包定义；换了内核或
           # 设备树要发版时，由 packages/$VERSION 里的预编译 apk 决定版本。
-          git clone --depth 1 "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          if [ -n "$DEFS_REF" ]; then
+            git clone --depth 1 --branch "$DEFS_REF" "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          else
+            git clone --depth 1 "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          fi
+          git -C "$RUNNER_TEMP/device-repo" log -1 --format='definitions: %H %s'
 
           # 上游这三个包是 archived 状态，先删掉再放我们的
           rm -rf "$ap"/device/archived/device-$DEVICE \
@@ -259,9 +278,22 @@ jobs:
       - name: Install prebuilt apks
         env:
           VERSION: ${{ steps.cfg.outputs.version }}
+          PKG_RELEASE: ${{ inputs.packages_release }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          src="packages/$VERSION"
+          if [ -n "$PKG_RELEASE" ]; then
+            # A set built by the package workflow; same layout as a
+            # packages/<version> directory.
+            src="$RUNNER_TEMP/package-set"
+            mkdir -p "$src"
+            gh release download "$PKG_RELEASE" --repo "$GITHUB_REPOSITORY" \
+              --dir "$src" \
+              --pattern '*.apk' --pattern 'APKINDEX.tar.gz' --pattern '*.rsa.pub'
+          else
+            src="packages/$VERSION"
+          fi
+          echo "PKG_SRC=$src" >> "$GITHUB_ENV"
           test -d "$src" || {
             echo "::error::没有 $src 目录"
             exit 1
@@ -287,11 +319,9 @@ jobs:
           cp "$src"/*.apk "$src"/APKINDEX.tar.gz "$pkgdir"/
 
       - name: Trust the signing key
-        env:
-          VERSION: ${{ steps.cfg.outputs.version }}
         run: |
           mkdir -p "$WORK/config_apk_keys"
-          cp packages/"$VERSION"/*.rsa.pub "$WORK/config_apk_keys/"
+          cp "$PKG_SRC"/*.rsa.pub "$WORK/config_apk_keys/"
           ls -l "$WORK/config_apk_keys/"
 
       - name: Verify trust chain

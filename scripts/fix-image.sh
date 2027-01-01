@@ -15,7 +15,9 @@
 #       the panel the file was taken from and dangerous on a replacement
 #       panel, so by default the file is renamed and the driver skips the
 #       update ("fw update failed ... [ignore]").  The config file stays: the
-#       driver has no built-in register map without it.
+#       driver has no built-in register map without it.  Package sets built
+#       from definitions that split the file into firmware-xiaomi-raphael-touch
+#       do not install it in the first place, and this step has nothing to do.
 #
 #   WIFI_REGDOM         two-letter country code, empty (default) = leave as is
 #       device-xiaomi-raphael hard-codes ieee80211_regdom=CN.  A file of the
@@ -132,7 +134,9 @@ if [ "$TOUCH_FIRMWARE" = disable ]; then
 	elif [ -f "$mnt/$fw.disabled" ]; then
 		echo "already disabled"
 	else
-		die "$fw is not in the image; has the firmware package changed?"
+		# firmware-xiaomi-raphael 1-r1 and later keep the file in the
+		# -touch subpackage, which nothing installs by default.
+		echo "not in the image (the firmware package does not ship it)"
 	fi
 	# The driver is a module loaded from the rootfs.  If it, or the
 	# firmware, ever moves into the initramfs this rename stops being
@@ -141,8 +145,10 @@ if [ "$TOUCH_FIRMWARE" = disable ]; then
 		die "the initramfs carries the touch driver or its firmware"
 	fi
 	echo "initramfs: $(wc -l < "$initramfs_list") files, no touch driver or firmware"
-else
+elif [ -f "$mnt/$fw" ]; then
 	echo "left in place"
+else
+	echo "not in the image; add firmware-xiaomi-raphael-touch to extra_packages to get it"
 fi
 
 echo "== resolv.conf"
