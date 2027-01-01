@@ -51,10 +51,10 @@ env:
   # fork builds its own.
   DEFS_REPO: https://github.com/${{ github.repository_owner }}/Nura-xiaomi-raphael.git
   PMAPORTS_REPO: https://gitlab.nura.eco/nura/pmaports.git
-  PACKAGES: ${{ inputs.packages || (github.event_name == 'push' && 'userland') || 'all' }}
+  PACKAGES: ${{ inputs.packages || 'all' }}
   BASE_VERSION: ${{ inputs.base_version || '7.4' }}
   DEFS_REF: ${{ inputs.defs_ref || (github.event_name == 'push' && 'touch-fw-subpackage') || '' }}
-  RELEASE_TAG: ${{ inputs.release_tag }}
+  RELEASE_TAG: ${{ inputs.release_tag || (github.event_name == 'push' && 'pkg-7.4-r1') || '' }}
 
 jobs:
   build:
