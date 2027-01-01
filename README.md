@@ -18,12 +18,12 @@ Actions 里手动跑 `Build Nura image for xiaomi-raphael`。
 | `user_name` | `user` | |
 | `user_password` | `1234` | |
 | `publish_release` | 开 | |
-| `packages_release` | empty | tag of a package set built by the package workflow; empty uses `packages/<version>` |
+| `packages_release` | empty | tag of a package set built by the package workflow; empty uses `packages/<version>`. With a set, `version` is not used: the image is named after the set's kernel |
 | `defs_ref` | empty | branch or tag of the definitions repository; empty is its default branch |
 | `touch_firmware` | `disable` | `keep` leaves the touch firmware file in the image |
 | `wifi_regdom` | empty | two capital letters, e.g. `VN`; empty keeps the packaged `CN` |
 | `ssh_password_login` | `usb` | `all` accepts passwords on every interface |
-| `ssh_public_key` | empty | one public key line for the login user |
+| `ssh_public_key` | empty | one public key line for the login user. An image with a key in it is never published as a release, only kept as a workflow artifact |
 
 ### UI 选项
 

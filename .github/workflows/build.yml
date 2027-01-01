@@ -144,9 +144,25 @@ jobs:
           IN_USERNAME: ${{ inputs.user_name }}
           IN_PASSWORD: ${{ inputs.user_password }}
           IN_PUBLISH: ${{ inputs.publish_release }}
+          IN_PKG_RELEASE: ${{ inputs.packages_release }}
+          IN_SSH_KEY: ${{ inputs.ssh_public_key }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           version="${IN_VERSION:-7.3}"
+          if [ -n "$IN_PKG_RELEASE" ]; then
+            case "$IN_PKG_RELEASE" in
+              *[!A-Za-z0-9._-]*) echo "::error::packages_release may only contain letters, digits, . _ -"; exit 1 ;;
+            esac
+            # The version names what is in the image, so with a package set it
+            # is read from the set's kernel apk and the version input is not
+            # used.
+            assets="$(gh release view "$IN_PKG_RELEASE" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            kernel="$(printf '%s\n' "$assets" | grep -m1 "^linux-$DEVICE-[0-9]" || true)"
+            [ -n "$kernel" ] || { echo "::error::release $IN_PKG_RELEASE has no linux-$DEVICE apk"; exit 1; }
+            version="${kernel#linux-$DEVICE-}"
+            version="${version%-r*.apk}"
+          fi
           ui="${IN_UI:-phosh}"
           locale="${IN_LOCALE:-zh_CN.UTF-8}"
           tz="${IN_TZ:-Asia/Shanghai}"
@@ -155,6 +171,12 @@ jobs:
           username="${IN_USERNAME:-user}"
           password="${IN_PASSWORD:-1234}"
           publish="${IN_PUBLISH:-true}"
+          if [ "$publish" = true ] && [ -n "$IN_SSH_KEY" ]; then
+            # Whoever holds that key can log in to every phone flashed with
+            # this image, so it stays a workflow artifact.
+            echo "::notice::not publishing a release: the image carries a personal SSH key (ssh_public_key)"
+            publish=false
+          fi
           stamp="$(date -u +%Y%m%d-%H%M%S)"
 
           {
