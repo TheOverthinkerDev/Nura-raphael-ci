@@ -70,6 +70,16 @@ on:
         required: false
         default: true
         type: boolean
+      packages_release:
+        description: "Take the apks from this release (made by the package workflow) instead of packages/<version>; empty = packages/<version>"
+        required: false
+        default: ""
+        type: string
+      defs_ref:
+        description: "Branch or tag of the package definitions repository; empty = default branch"
+        required: false
+        default: ""
+        type: string
       touch_firmware:
         description: "Touch firmware file: disable = never reflash the touch controller (safe for replacement screens)"
         required: false
@@ -108,7 +118,9 @@ env:
   DEVICE: xiaomi-raphael
   WORK: /home/runner/.local/var/pmbootstrap
   # 包定义从这里检出，tag 与 packages/ 下的版本一致
-  DEFS_REPO: https://github.com/GengWei1997/Nura-xiaomi-raphael.git
+  # The definitions live next to this repository, under the same owner, so a
+  # fork uses its own.
+  DEFS_REPO: https://github.com/${{ github.repository_owner }}/Nura-xiaomi-raphael.git
   PMAPORTS_REPO: https://gitlab.nura.eco/nura/pmaports.git
 
 jobs:
@@ -132,9 +144,25 @@ jobs:
           IN_USERNAME: ${{ inputs.user_name }}
           IN_PASSWORD: ${{ inputs.user_password }}
           IN_PUBLISH: ${{ inputs.publish_release }}
+          IN_PKG_RELEASE: ${{ inputs.packages_release }}
+          IN_SSH_KEY: ${{ inputs.ssh_public_key }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           version="${IN_VERSION:-7.3}"
+          if [ -n "$IN_PKG_RELEASE" ]; then
+            case "$IN_PKG_RELEASE" in
+              *[!A-Za-z0-9._-]*) echo "::error::packages_release may only contain letters, digits, . _ -"; exit 1 ;;
+            esac
+            # The version names what is in the image, so with a package set it
+            # is read from the set's kernel apk and the version input is not
+            # used.
+            assets="$(gh release view "$IN_PKG_RELEASE" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+            kernel="$(printf '%s\n' "$assets" | grep -m1 "^linux-$DEVICE-[0-9]" || true)"
+            [ -n "$kernel" ] || { echo "::error::release $IN_PKG_RELEASE has no linux-$DEVICE apk"; exit 1; }
+            version="${kernel#linux-$DEVICE-}"
+            version="${version%-r*.apk}"
+          fi
           ui="${IN_UI:-phosh}"
           locale="${IN_LOCALE:-zh_CN.UTF-8}"
           tz="${IN_TZ:-Asia/Shanghai}"
@@ -143,6 +171,12 @@ jobs:
           username="${IN_USERNAME:-user}"
           password="${IN_PASSWORD:-1234}"
           publish="${IN_PUBLISH:-true}"
+          if [ "$publish" = true ] && [ -n "$IN_SSH_KEY" ]; then
+            # Whoever holds that key can log in to every phone flashed with
+            # this image, so it stays a workflow artifact.
+            echo "::notice::not publishing a release: the image carries a personal SSH key (ssh_public_key)"
+            publish=false
+          fi
           stamp="$(date -u +%Y%m%d-%H%M%S)"
 
           {
@@ -229,6 +263,8 @@ jobs:
           fi
 
       - name: Fetch pmaports and apply device overlay
+        env:
+          DEFS_REF: ${{ inputs.defs_ref }}
         run: |
           set -euo pipefail
           # pull 只更新不克隆，所以手动 clone
@@ -237,7 +273,12 @@ jobs:
 
           # 包定义仓库不开 tag，默认分支就是最新的设备包定义；换了内核或
           # 设备树要发版时，由 packages/$VERSION 里的预编译 apk 决定版本。
-          git clone --depth 1 "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          if [ -n "$DEFS_REF" ]; then
+            git clone --depth 1 --branch "$DEFS_REF" "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          else
+            git clone --depth 1 "$DEFS_REPO" "$RUNNER_TEMP/device-repo"
+          fi
+          git -C "$RUNNER_TEMP/device-repo" log -1 --format='definitions: %H %s'
 
           # 上游这三个包是 archived 状态，先删掉再放我们的
           rm -rf "$ap"/device/archived/device-$DEVICE \
@@ -259,9 +300,22 @@ jobs:
       - name: Install prebuilt apks
         env:
           VERSION: ${{ steps.cfg.outputs.version }}
+          PKG_RELEASE: ${{ inputs.packages_release }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          src="packages/$VERSION"
+          if [ -n "$PKG_RELEASE" ]; then
+            # A set built by the package workflow; same layout as a
+            # packages/<version> directory.
+            src="$RUNNER_TEMP/package-set"
+            mkdir -p "$src"
+            gh release download "$PKG_RELEASE" --repo "$GITHUB_REPOSITORY" \
+              --dir "$src" \
+              --pattern '*.apk' --pattern 'APKINDEX.tar.gz' --pattern '*.rsa.pub'
+          else
+            src="packages/$VERSION"
+          fi
+          echo "PKG_SRC=$src" >> "$GITHUB_ENV"
           test -d "$src" || {
             echo "::error::没有 $src 目录"
             exit 1
@@ -287,11 +341,9 @@ jobs:
           cp "$src"/*.apk "$src"/APKINDEX.tar.gz "$pkgdir"/
 
       - name: Trust the signing key
-        env:
-          VERSION: ${{ steps.cfg.outputs.version }}
         run: |
           mkdir -p "$WORK/config_apk_keys"
-          cp packages/"$VERSION"/*.rsa.pub "$WORK/config_apk_keys/"
+          cp "$PKG_SRC"/*.rsa.pub "$WORK/config_apk_keys/"
           ls -l "$WORK/config_apk_keys/"
 
       - name: Verify trust chain
