@@ -18,6 +18,10 @@ Actions 里手动跑 `Build Nura image for xiaomi-raphael`。
 | `user_name` | `user` | |
 | `user_password` | `1234` | |
 | `publish_release` | 开 | |
+| `touch_firmware` | `disable` | `keep` leaves the touch firmware file in the image |
+| `wifi_regdom` | empty | two capital letters, e.g. `VN`; empty keeps the packaged `CN` |
+| `ssh_password_login` | `usb` | `all` accepts passwords on every interface |
+| `ssh_public_key` | empty | one public key line for the login user |
 
 ### UI 选项
 
@@ -41,6 +45,35 @@ Actions 里手动跑 `Build Nura image for xiaomi-raphael`。
 | `i3wm` | X11 窗口管理器（需键盘） |
 | `console` | 纯控制台 |
 | `buffyboard` / `fbkeyboard` | 带触屏键盘的 framebuffer 控制台 |
+
+## Image fixes
+
+The image is assembled from the prebuilt apks in `packages/`, so a few things
+those packages get wrong are corrected in the finished rootfs by
+[`scripts/fix-image.sh`](scripts/fix-image.sh) before it is compressed.
+`boot.img` is not touched.
+
+- **Touch firmware.** The `goodix_gtx8` driver writes
+  `goodix_gt9886_fw_f11.bin` into the touch controller whenever the controller
+  reports a different version, and the old firmware cannot be read back first.
+  On a replacement screen that is a one-way change, so by default the file is
+  renamed to `.disabled` and the driver skips the update. Reinstalling
+  `firmware-xiaomi-raphael` on the phone puts the file back.
+- **`/etc/resolv.conf`.** The build host's file, search domain included, ended
+  up in the image. It is now the usual symlink to the systemd-resolved stub.
+- **Wi-Fi regulatory domain.** `wifi_regdom` masks the `CN` that
+  `device-xiaomi-raphael` hard-codes.
+- **SSH passwords.** With `ssh_password_login=usb`, sshd accepts a password
+  only from the USB network (`172.16.42.0/24`) and wants a key everywhere
+  else. The default password is public, and sshd listens on Wi-Fi too.
+- **First-boot resize.** The filesystem is checked with `e2fsck -f` after the
+  edits; without that the initramfs refuses to grow it on first boot.
+
+To run the script on an image by hand (as root, on Linux):
+
+```bash
+TOUCH_FIRMWARE=disable WIFI_REGDOM=VN sh scripts/fix-image.sh xiaomi-raphael.img
+```
 
 ## 产物
 

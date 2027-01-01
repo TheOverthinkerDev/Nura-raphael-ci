@@ -70,6 +70,32 @@ on:
         required: false
         default: true
         type: boolean
+      touch_firmware:
+        description: "Touch firmware file: disable = never reflash the touch controller (safe for replacement screens)"
+        required: false
+        default: "disable"
+        type: choice
+        options:
+          - disable
+          - keep
+      wifi_regdom:
+        description: "Wi-Fi regulatory domain, two capital letters (e.g. VN); empty keeps the packaged CN"
+        required: false
+        default: ""
+        type: string
+      ssh_password_login:
+        description: "SSH password logins: usb = only over the USB network, all = every interface"
+        required: false
+        default: "usb"
+        type: choice
+        options:
+          - usb
+          - all
+      ssh_public_key:
+        description: "SSH public key to install for the login user (one line, optional)"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
@@ -140,7 +166,7 @@ jobs:
             kpartx multipath-tools util-linux e2fsprogs \
             qemu-user-static binfmt-support \
             android-sdk-libsparse-utils \
-            xz-utils tar
+            xz-utils tar cpio zstd
 
       - name: Enable binfmt_misc
         run: |
@@ -297,6 +323,21 @@ jobs:
           PASSWORD: ${{ steps.cfg.outputs.password }}
         run: |
           pmbootstrap --details-to-stdout -y install --password "$PASSWORD"
+
+      - name: Apply image fixes
+        env:
+          TOUCH_FIRMWARE: ${{ inputs.touch_firmware || 'disable' }}
+          WIFI_REGDOM: ${{ inputs.wifi_regdom }}
+          SSH_PASSWORD_LOGIN: ${{ inputs.ssh_password_login || 'usb' }}
+          SSH_PUBLIC_KEY: ${{ inputs.ssh_public_key }}
+          LOGIN_USER: ${{ steps.cfg.outputs.username }}
+        run: |
+          set -euo pipefail
+          # The image is built from prebuilt apks, so what those packages get
+          # wrong is corrected in the finished rootfs; scripts/fix-image.sh
+          # explains each step.  boot.img is not touched.
+          sudo --preserve-env=TOUCH_FIRMWARE,WIFI_REGDOM,SSH_PASSWORD_LOGIN,SSH_PUBLIC_KEY,LOGIN_USER \
+            sh scripts/fix-image.sh "$WORK/chroot_native/home/pmos/rootfs/$DEVICE.img"
 
       - name: Collect artifacts
         env:
