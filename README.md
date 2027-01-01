@@ -25,6 +25,7 @@ Actions 里手动跑 `Build Nura image for xiaomi-raphael`。
 | `ssh_password_login` | `usb` | `all` accepts passwords on every interface |
 | `ssh_public_key` | empty | one public key line for the login user. An image with a key in it is never published as a release, only kept as a workflow artifact |
 | `sudo_nopasswd` | `false` | development images only: the login user gets root through `sudo` without a password. Never published as a release |
+| `screen_mirror` | `false` | adds a screen mirror for a computer on the USB cable, see [Screen mirror](#screen-mirror) |
 
 ### UI 选项
 
@@ -101,6 +102,27 @@ To run the script on an image by hand (as root, on Linux):
 ```bash
 TOUCH_FIRMWARE=disable WIFI_REGDOM=VN sh scripts/fix-image.sh xiaomi-raphael.img
 ```
+
+## Screen mirror
+
+`screen_mirror=true` is for a phone whose own screen is hard to use. It adds
+`wayvnc`, `novnc` and `busybox-extras` to the image and two systemd user
+services that start with the graphical session: `nura-mirror` (the session
+over VNC on port 5900 and over WebSocket on 5901) and `nura-mirror-web` (the
+noVNC page on 6080). All three ports listen on `127.0.0.1` only. sshd keeps
+forwarding off, except that a client on the USB network may forward to those
+three ports, so the mirror is reached through an SSH tunnel and needs an SSH
+login:
+
+```bash
+ssh -N -L 6080:127.0.0.1:6080 -L 5901:127.0.0.1:5901 user@172.16.42.1
+# then open http://localhost:6080/vnc.html?host=localhost&port=5901&autoconnect=1&resize=scale
+```
+
+A native VNC viewer works too: forward 5900 and connect to `localhost:5900`.
+wayvnc asks for no password of its own, so every process on the phone can
+reach the screen. The `novnc` package pulls in `websockify` and `numpy`
+(about 55 MiB) although only its static page is used.
 
 ## 产物
 

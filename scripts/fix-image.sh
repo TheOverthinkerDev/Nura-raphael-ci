@@ -38,6 +38,20 @@
 #       development convenience: every process of that user, and everybody who
 #       can log in as that user, is then root.  "off" removes the file again.
 #
+#   SCREEN_MIRROR       off (default) | on
+#       "on" makes the session's screen viewable and controllable from a
+#       computer, for phones whose own screen is hard to use.  wayvnc serves
+#       the Wayland session (5900 plain VNC, 5901 WebSocket) and busybox httpd
+#       serves the noVNC page (6080), as systemd user services that start
+#       with the graphical session.  All three listen on 127.0.0.1 only, and
+#       sshd is told to allow local forwards to exactly those ports from the
+#       USB network, so the only way in is an authenticated SSH tunnel:
+#           ssh -N -L 6080:127.0.0.1:6080 -L 5901:127.0.0.1:5901 user@172.16.42.1
+#           http://localhost:6080/vnc.html?host=localhost&port=5901&autoconnect=1
+#       wayvnc itself asks for no password, so every local process can reach
+#       the screen.  Needs the wayvnc, novnc and busybox-extras packages in
+#       the image; the workflow adds them.  "off" removes the files again.
+#
 #   LOGIN_USER          account that receives SSH_PUBLIC_KEY and SUDO_NOPASSWD
 #                       (default: user)
 #   SECTOR_SIZE         logical sector size of the image (default: 4096)
@@ -61,6 +75,7 @@ img="${1:?usage: fix-image.sh <image>}"
 : "${SSH_PASSWORD_LOGIN:=usb}"
 : "${SSH_PUBLIC_KEY:=}"
 : "${SUDO_NOPASSWD:=off}"
+: "${SCREEN_MIRROR:=off}"
 : "${LOGIN_USER:=user}"
 : "${SECTOR_SIZE:=4096}"
 
@@ -84,6 +99,7 @@ if [ -n "$SSH_PUBLIC_KEY" ]; then
 fi
 case "$LOGIN_USER" in *[!a-z0-9_-]*|"") die "bad LOGIN_USER" ;; esac
 case "$SUDO_NOPASSWD" in off|on) ;; *) die "SUDO_NOPASSWD must be off or on" ;; esac
+case "$SCREEN_MIRROR" in off|on) ;; *) die "SCREEN_MIRROR must be off or on" ;; esac
 
 # pmbootstrap detaches its loop device when the install finishes; editing the
 # image underneath a live one would corrupt it.
@@ -250,6 +266,92 @@ elif [ -e "$dropin" ]; then
 	echo "removed /etc/sudoers.d/90-nura-nopasswd"
 else
 	echo "not set"
+fi
+
+echo "== screen mirror ($SCREEN_MIRROR)"
+units="$mnt/etc/systemd/user"
+wants="$units/graphical-session.target.wants"
+fwd="$mnt/etc/ssh/sshd_config.d/45-nura-mirror-forward.conf"
+if [ "$SCREEN_MIRROR" = on ]; then
+	[ -x "$mnt/usr/bin/wayvnc" ] \
+		|| die "SCREEN_MIRROR=on needs the wayvnc package in the image"
+	[ -f "$mnt/usr/share/novnc/vnc.html" ] \
+		|| die "SCREEN_MIRROR=on needs the novnc package in the image"
+	# Alpine builds the httpd applet into busybox-extras, not busybox.
+	[ -e "$mnt/usr/bin/busybox-extras" ] \
+		|| die "SCREEN_MIRROR=on needs the busybox-extras package in the image (httpd)"
+	[ -d "$mnt/etc/ssh/sshd_config.d" ] \
+		|| die "SCREEN_MIRROR=on needs sshd with an sshd_config.d directory"
+
+	mkdir -p "$wants"
+	cat > "$units/nura-mirror.service" <<'EOF'
+# Written by scripts/fix-image.sh (SCREEN_MIRROR=on).
+[Unit]
+Description=Mirror this Wayland session over VNC (loopback only)
+Documentation=man:wayvnc(1)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+# Loopback only: reach it through an SSH tunnel.  5900 is plain VNC for a
+# native viewer, 5901 is the same session over WebSocket for noVNC.
+ExecStart=/usr/bin/wayvnc --render-cursor 127.0.0.1:5900 ws:127.0.0.1:5901
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+	cat > "$units/nura-mirror-web.service" <<'EOF'
+# Written by scripts/fix-image.sh (SCREEN_MIRROR=on).
+[Unit]
+Description=Serve the noVNC page for nura-mirror (loopback only)
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/busybox-extras httpd -f -p 127.0.0.1:6080 -h /usr/share/novnc
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target
+EOF
+	chmod 644 "$units/nura-mirror.service" "$units/nura-mirror-web.service"
+	# What "systemctl --global enable" would create: every user's session
+	# starts them, the login screen's included.
+	ln -sfn /etc/systemd/user/nura-mirror.service "$wants/nura-mirror.service"
+	ln -sfn /etc/systemd/user/nura-mirror-web.service "$wants/nura-mirror-web.service"
+
+	# A Match block overrides the "AllowTcpForwarding no" of the main file
+	# whatever the order, and ends with this file.
+	cat > "$fwd" <<'EOF'
+# Written by scripts/fix-image.sh (SCREEN_MIRROR=on).
+#
+# The screen mirror (wayvnc + noVNC) listens on loopback only.  This lets an
+# SSH client on the USB network forward to those three ports and nothing else.
+# Everywhere else forwarding stays off.  Remove this file to turn it off again.
+Match Address 172.16.42.0/24
+	AllowTcpForwarding local
+	PermitOpen 127.0.0.1:5900 127.0.0.1:5901 127.0.0.1:6080
+EOF
+	chmod 644 "$fwd"
+	echo "wrote ${units#"$mnt"}/nura-mirror.service, nura-mirror-web.service (enabled for every session)"
+	echo "wrote ${fwd#"$mnt"}"
+else
+	removed=0
+	for f in "$wants/nura-mirror.service" "$wants/nura-mirror-web.service" \
+		"$units/nura-mirror.service" "$units/nura-mirror-web.service" "$fwd"; do
+		if [ -e "$f" ] || [ -L "$f" ]; then
+			rm -f "$f"
+			removed=$((removed + 1))
+		fi
+	done
+	if [ "$removed" -gt 0 ]; then
+		echo "removed $removed mirror files"
+	else
+		echo "not set"
+	fi
 fi
 
 sync
